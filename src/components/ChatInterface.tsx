@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Send, User, Bot, Headphones, CheckCircle2, X } from 'lucide-react';
+import { Send, User, Bot, Headphones, CheckCircle2, X, ChevronDown } from 'lucide-react';
 import {
   listMessages,
   sendAdminMessage,
@@ -22,13 +22,17 @@ export function ChatInterface({ conversation, onStatusChange, onClose }: ChatInt
   const [sending, setSending] = useState(false);
   const [statusLoading, setStatusLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const [isAtBottom, setIsAtBottom] = useState(true);
+  const justSentRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     const tick = async () => {
       const data = await listMessages(conversation.conversation_id);
       if (cancelled) return;
-      setMessages(data);
+      // copy message objects to avoid reference reuse causing unwanted re-renders
+      setMessages(data.map((m) => ({ ...m })));
     };
 
     tick();
@@ -51,13 +55,35 @@ export function ChatInterface({ conversation, onStatusChange, onClose }: ChatInt
     };
   }, [conversation.conversation_id]);
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  // keep track whether user is near bottom; only auto-scroll when user is at bottom
+  const handleScroll = () => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const threshold = 120; // px from bottom to still consider "at bottom"
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
+    setIsAtBottom(atBottom);
   };
+
+  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
+    // prefer scrolling container to its bottom for smoother control
+    const el = messagesContainerRef.current;
+    if (el) {
+      try {
+        el.scrollTo({ top: el.scrollHeight, behavior });
+        return;
+      } catch {
+        // fallback
+      }
+    }
+    messagesEndRef.current?.scrollIntoView({ behavior });
+  };
+
+  useEffect(() => {
+    if (isAtBottom) {
+      scrollToBottom();
+      justSentRef.current = false;
+    }
+  }, [messages, isAtBottom]);
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,12 +97,17 @@ export function ChatInterface({ conversation, onStatusChange, onClose }: ChatInt
       onStatusChange();
     }
 
+    // mark that agent just sent a message so we can force-scroll once
+    justSentRef.current = true;
     await sendAdminMessage(conversation.conversation_id, newMessage.trim());
 
     // refresh messages immediately so admin reply shows without reload
     try {
       const latest = await listMessages(conversation.conversation_id);
-      setMessages(latest);
+      setMessages(latest.map((m) => ({ ...m })));
+      // ensure we scroll to show the message the agent just sent
+      scrollToBottom('smooth');
+      justSentRef.current = false;
     } catch (e) {
       // ignore
     }
@@ -171,7 +202,11 @@ export function ChatInterface({ conversation, onStatusChange, onClose }: ChatInt
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-6 space-y-4">
+      <div
+        ref={messagesContainerRef}
+        onScroll={handleScroll}
+        className="relative flex-1 overflow-y-auto p-6 space-y-4"
+      >
         {messages.map((message) => (
           <div
             key={message.id}
@@ -206,6 +241,18 @@ export function ChatInterface({ conversation, onStatusChange, onClose }: ChatInt
           </div>
         ))}
         <div ref={messagesEndRef} />
+        {!isAtBottom && (
+          <button
+            onClick={() => {
+              scrollToBottom('smooth');
+              setIsAtBottom(true);
+            }}
+            aria-label="Scroll to bottom"
+            className="absolute right-4 bottom-4 z-10 bg-blue-600 text-white rounded-full p-3 shadow-lg hover:bg-blue-700 transition"
+          >
+            <ChevronDown className="w-5 h-5" />
+          </button>
+        )}
       </div>
 
       {conversation.status !== 'CLOSED' && (
